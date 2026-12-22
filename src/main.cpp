@@ -11,6 +11,8 @@ namespace
 {
     struct Cell;
 
+    enum class GameState;
+
     // random
     // std::random_device rd;
     const unsigned int kSeed = 12345u; // seed
@@ -25,14 +27,12 @@ namespace
         return dice(gen);
     }
 
-    // 384 × 288	48 × 36
-
-    const int CELL_SIZE = 8;                            // cell size
-
+    const int CELL_SIZE = 8;    // cell size
     const Vector2 window = {(float)1440,(float)1440};   // 4K window size
     //const Vector2 window = {(float)720,(float)720};   // window size
 
-    const Vector2 screen = {(float)256,(float)256};     // render texture size
+    const Vector2 screen = {(float)256,(float)256};                                                 // render texture size
+    const glm::ivec2 mapSize = {screen.x / CELL_SIZE,(screen.y - (CELL_SIZE * 2)) / CELL_SIZE};     // size of map cells
 
     std::vector<Cell> map;                      // stage data
     std::vector<glm::ivec2> stack;              // stack data
@@ -41,9 +41,10 @@ namespace
 
     enum class State
     {
-        Opened,     //
-        stack,      // int stack
-        Close,      //
+        Opened,     // already
+        Opening,    // now
+        stack,      // in stack
+        Closed,     // now
     };
 
     // animation
@@ -53,6 +54,16 @@ namespace
         Playing,
         Played,
     };
+
+    enum class GameState
+    {
+        GameOver,
+        GameClear,
+        None,
+    };
+
+    GameState gameState = GameState::None;
+
     class Timer
     {
     private:
@@ -65,17 +76,15 @@ namespace
 
         Timer()
         {
-            target = 0.04f;
+            target = 0.0f;
+            // target = 0.04f;
         }
-
 
         void Update()
         {
             if(isTimeUp == false)
             {
                 current += GetFrameTime();
-
-                std::cout<<current<<std::endl;
 
                 if(current > target)
                 {
@@ -95,7 +104,7 @@ namespace
     struct Cell
     {
         glm::ivec2 position = glm::ivec2(0,0);  // position
-        State state = State::Close;             // cell state
+        State state = State::Closed;            // cell state
         bool isBomb = false;                    // is a bomb cell
         int numberBombs = 0;                    // number of bombs
 
@@ -124,7 +133,7 @@ namespace
     // Open Cell
     Cell* GetCell(const glm::ivec2 cell)
     {
-        int index = (cell.y * (int)(screen.x / CELL_SIZE)) + cell.x;    // calc index from position
+        int index = (cell.y * mapSize.x) + cell.x;    // calc index from position
 
         if( (index < 0) || (index >= (int)map.size()) )
         {
@@ -141,9 +150,16 @@ namespace
         cell.x = position.x / CELL_SIZE;
         cell.y = position.y / CELL_SIZE;
 
+
+        cell.y += -2;
+
+        if(cell.y < 0)
+        {
+            cell.y = 0;
+        }
+
         return cell;
     }
-
 
     // check area
     const std::vector<Vector2> checkArea = {
@@ -159,8 +175,6 @@ namespace
         {1,1}
     };
 
-
-
     // check if bomb or opened cell is around the cell
     // true is no bombs in aronud cell
     bool CheckEmptyAround(const glm::ivec2 cell)
@@ -175,7 +189,7 @@ namespace
             // map is out of range
             if(current == NULL)
             {
-                return false;
+                continue;
             }
 
             if(current->isBomb == true)
@@ -186,7 +200,7 @@ namespace
 
         if(bombs != 0)
         {
-            std::cout<<bombs<<std::endl;
+            // std::cout<<bombs<<std::endl;
             GetCell(cell)->numberBombs = bombs;
 
             return false;
@@ -214,11 +228,12 @@ namespace
             {
                 stack.push_back(cell + glm::ivec2(checkArea[i].x,checkArea[i].y));
                 current->state = State::Opened;
-                current->aniState = AnimationState::Playing;
+                current->aniState = AnimationState::UnPlayed;
             }
         }
     }
 
+    // set map cell
     void SetMap(const glm::ivec2 cell)
     {
         for(int i = 0; i < (int)checkArea.size(); i++)
@@ -241,16 +256,22 @@ namespace
     // map array count is 1024
     void Open(const glm::ivec2 cell)
     {
+        if( (GetCell(cell)->state == State::Closed) && (GetCell(cell)->isBomb == true))
+        {
+            gameState = GameState::GameOver;
+            return;
+        }
+
+
 
         GetCell(cell)->state = State::Opened;
+        GetCell(cell)->aniState = AnimationState::Played;
+
         if(CheckEmptyAround(cell) == true)
         {
             SetMap(cell);   // around cell is opened
             AddStack(cell); // add to stack
         }
-
-        GetCell(cell)->aniState = AnimationState::Played;
-
         for(int i = 0 ; i < (int)stack.size(); i++)
         {
             if(CheckEmptyAround(stack[i]) == true)
@@ -259,19 +280,16 @@ namespace
                 AddStack(stack[i]); // add to stack
             }
         }
-
-        // stack.clear(); // clear stack
     }
 
-
+    // Aniamtion process
     void Animation()
     {
         if(stack.size() > 0)
         {
-
             Cell *current = GetCell(*stack.begin());
 
-            if(current->aniState == AnimationState::Playing)
+            if(current->aniState == AnimationState::UnPlayed)
             {
                 current->timer.Update();
 
@@ -280,8 +298,12 @@ namespace
                     current->state = State::Opened;
                     current->aniState = AnimationState::Played;
                     stack.erase(stack.begin());
-
                 }
+            }
+
+            if(stack.size() == 0)
+            {
+                std::cout<<"GAME CLEAR"<<std::endl;
             }
         }
     }
@@ -313,34 +335,36 @@ int main()
     b2WorldId worldId = b2CreateWorld(&worldDef);
 
     // INFO: Initialize
-    map.resize( (int)( (screen.x * screen.y) / (CELL_SIZE * CELL_SIZE)) );
-    for(int y = 0; y < (screen.y / (CELL_SIZE)); y++)
+
+    map.resize(mapSize.x * mapSize.y);
+
+    for(int y = 0; y < mapSize.y; y++)
     {
-        for(int x = 0; x < (screen.x / (CELL_SIZE)); x++)
+        for(int x = 0; x < mapSize.x; x++)
         {
             int index = (y * (int)(screen.x / CELL_SIZE)) + x;
             map[index].position = glm::ivec2(x * CELL_SIZE,(y * CELL_SIZE));
+
+            map[index].position.y += CELL_SIZE * 2; // offset
 
             int random = GetRandomInt(); // get random
 
             // setup collision
             b2BodyDef cellDef = b2DefaultBodyDef();
             cellDef.type = b2_staticBody;
-            cellDef.position = b2Vec2{((float)(x * CELL_SIZE) + (int)(CELL_SIZE / 2.0f)),(float)(y * CELL_SIZE)  + (int)(CELL_SIZE / 2.0f)};
-            // cellDef.position.y += CELL_SIZE;
+            cellDef.position = b2Vec2{((float)(x * CELL_SIZE) + (int)(CELL_SIZE / 2.0f)),(float)((y + 2) * CELL_SIZE)  + (int)(CELL_SIZE / 2.0f)};
 
             // set physics
             b2BodyId body = b2CreateBody(worldId,&cellDef);
             b2Polygon cellBox = b2MakeBox(CELL_SIZE * 0.5f, CELL_SIZE * 0.5f);
             b2ShapeDef shapeDef = b2DefaultShapeDef();
             b2ShapeId shapeId = b2CreatePolygonShape(body,&shapeDef,&cellBox);
-
             map[index].def = cellDef;
             map[index].body = body;
             map[index].shape = shapeId;
 
             // bombs radio
-            if(random <= 30)
+            if(random <= 0)
             {
                 map[index].isBomb = true;
             }
@@ -349,13 +373,11 @@ int main()
                 map[index].isBomb = false;
             }
 
-            map[index].state = State::Close;
+            map[index].state = State::Closed;
         }
     }
 
 
-    float f = 0.0f;
-    Timer time;
     while(!WindowShouldClose())
     {
         /*############################################################
@@ -365,16 +387,16 @@ int main()
         BeginMode2D(camera);
         ClearBackground(BLACK);
 
-        // time.Update();
-        // f += GetFrameTime();
-        // std::cout<<f<<" "<< time.getIsTimeUp() <<std::endl;
-
             Animation();
 
             // INFO: Update
             for(int i = 0; i < (int)map.size(); i++)
             {
                 glm::vec2 mouse = GetMousePositionFromScreen();
+                if(mouse.y < 0.0f)
+                {
+                    break;
+                }
                 bool isHovered = b2Shape_TestPoint(map[i].shape,b2Vec2{mouse.x,mouse.y});
                 if(isHovered)
                 {
@@ -396,19 +418,15 @@ int main()
             // INFO: Renderer
             for(int i = 0; i < (int)map.size(); i++)
             {
-
                 DrawRectangle(map[i].position.x,map[i].position.y,CELL_SIZE,CELL_SIZE,DARKGRAY);
+
                 if(map[i].isBomb == true)
                 {
                     DrawTextEx(font,"B",(Vector2){(float)map[i].position.x,(float)map[i].position.y},CELL_SIZE,0.0f,RED);
-                    // DrawRectangle(map[i].position.x,map[i].position.y,CELL_SIZE,CELL_SIZE,bomb);
                 }
-                else if(map[i].state == State::Close)
+                else if(map[i].state == State::Closed)
                 {
                     DrawTexturePro(texture,(Rectangle){CELL_SIZE,0,CELL_SIZE,CELL_SIZE},(Rectangle){(float)map[i].position.x,(float)map[i].position.y,CELL_SIZE,CELL_SIZE},(Vector2){0,0},0,WHITE);
-                    // DrawTexturePro(texture,(Rectangle){0,0,CELL_SIZE,CELL_SIZE},(Rectangle){(float)map[i].position.x,(float)map[i].position.y,CELL_SIZE,CELL_SIZE},(Vector2){0,0},0,WHITE);
-
-                    // DrawRectangle(map[i].position.x,map[i].position.y,CELL_SIZE,CELL_SIZE,BLACK);
                 }
                 else if(map[i].state == State::Opened)
                 {
@@ -419,22 +437,23 @@ int main()
                     }
                     else
                     {
+                        // State::Closed
                         DrawTexturePro(texture,(Rectangle){CELL_SIZE,0,CELL_SIZE,CELL_SIZE},(Rectangle){(float)map[i].position.x,(float)map[i].position.y,CELL_SIZE,CELL_SIZE},(Vector2){0,0},0,WHITE);
                     }
                 }
             }
 
-
-             auto pos = currentCell;
-             int x = static_cast<int>(pos.x);
-             int y = static_cast<int>(pos.y);
-
-             std::string str = std::to_string(GetMousePositionFromScreen().x) + " , " + std::to_string(GetMousePositionFromScreen().y);
-             // std::string str = std::to_string(x) + " , " + std::to_string(y);
-             // DrawRectangle(0,0,CELL_SIZE,CELL_SIZE,DARKGRAY);
-             DrawTextEx(font,str.c_str(),(Vector2){0,0},CELL_SIZE,0.0f,GREEN);
+             //
+             // auto pos = currentCell;
+             // int x = static_cast<int>(pos.x);
+             // int y = static_cast<int>(pos.y);
+             //
+             // std::string str = std::to_string(GetMousePositionFromScreen().x) + " , " + std::to_string(GetMousePositionFromScreen().y);
+             // // std::string str = std::to_string(x) + " , " + std::to_string(y);
+             // // DrawRectangle(0,0,CELL_SIZE,CELL_SIZE,DARKGRAY);
              // DrawTextEx(font,str.c_str(),(Vector2){0,0},CELL_SIZE,0.0f,GREEN);
-
+             // // DrawTextEx(font,str.c_str(),(Vector2){0,0},CELL_SIZE,0.0f,GREEN);
+             //
 
 
         EndTextureMode();
@@ -456,13 +475,6 @@ int main()
                 0.0f,                                                                       // Rotation
                 WHITE);
         EndDrawing();
-
-        // int sw = GetScreenWidth();
-        // int sh = GetScreenHeight();
-        // int rw = GetRenderWidth();
-        // int rh = GetRenderHeight();
-        // Vector2 dpi = GetWindowScaleDPI();
-        // TraceLog(LOG_INFO, "Screen=%dx%d Render=%dx%d DPI=(%.2f, %.2f)", sw, sh, rw, rh, dpi.x, dpi.y);
     }
 
 
